@@ -1,0 +1,112 @@
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - '*'
+
+pr: none
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  - group: deploy-app-services
+  - name: buildConfiguration
+    value: 'Release'
+  - name: dotnetSdkVersion
+    value: '10.0.x'
+
+name: '$(Build.BuildId)'
+
+stages:
+  - stage: Build
+    displayName: 'Build and Publish'
+    jobs:
+      - job: BuildJob
+        displayName: 'Build Job'
+        steps:
+          - task: UseDotNet@2
+            displayName: 'Use .NET SDK $(dotnetSdkVersion)'
+            inputs:
+              packageType: 'sdk'
+              version: '$(dotnetSdkVersion)'
+
+          - task: DotNetCoreCLI@2
+            displayName: 'Restore'
+            inputs:
+              command: 'restore'
+              projects: '**/*.csproj'
+
+          - task: DotNetCoreCLI@2
+            displayName: 'Build'
+            inputs:
+              command: 'build'
+              projects: '**/*.csproj'
+              arguments: '--configuration $(buildConfiguration) --no-restore'
+
+          - task: DotNetCoreCLI@2
+            displayName: 'Publish'
+            inputs:
+              command: 'publish'
+              projects: '**/*.csproj'
+              arguments: '--configuration $(buildConfiguration) --output $(Build.ArtifactStagingDirectory)/publish --no-build'
+
+          - task: PublishPipelineArtifact@1
+            displayName: 'Publish Artifact'
+            inputs:
+              targetPath: '$(Build.ArtifactStagingDirectory)/publish'
+              artifact: 'drop'
+
+  - stage: Deploy
+    displayName: 'Deploy to Azure App Service'
+    dependsOn: Build
+    condition: succeeded()
+    jobs:
+      - job: DeployJob
+        displayName: 'Deploy Job'
+        steps:
+          - checkout: none
+
+          - task: DownloadPipelineArtifact@2
+            displayName: 'Download Artifact'
+            inputs:
+              buildType: 'current'
+              artifact: 'drop'
+              path: '$(Pipeline.Workspace)/drop'
+
+          # - task: ArchiveFiles@2
+          #   displayName: 'Archive deployment package'
+          #   inputs:
+          #     rootFolderOrFile: '$(Pipeline.Workspace)/drop'
+          #     includeRootFolder: false
+          #     archiveType: 'zip'
+          #     archiveFile: '$(Pipeline.Workspace)/drop.zip'
+          #     replaceExistingArchive: true
+
+          # - task: AzureWebApp@1
+          #   inputs:
+          #     azureSubscription: $(AzureServiceConnection)
+          #     appType: 'webAppLinux'
+          #     appName: $(AppServiceName)
+          #     package: '$(Pipeline.Workspace)/drop.zip'
+              
+          # funciona
+          - task: DownloadSecureFile@1
+            displayName: 'Download Publish Profile'
+            name: publishProfile
+            inputs:
+              secureFile: 'waweuinnocvsretest.PublishSettings'
+
+          - bash: |
+              set -e
+              profilePath="$(publishProfile.secureFilePath)"
+              scmUser=$(sed -n 's/.*userName="\([^\"]*\)".*/\1/p' "$profilePath" | head -1)
+              scmPass=$(sed -n 's/.*userPWD="\([^\"]*\)".*/\1/p' "$profilePath" | head -1)
+              echo "Deploying to https://waweuinnocvsretest-akfxbnhycfbrfwa3.scm.westeurope-01.azurewebsites.net/api/zipdeploy"
+              curl -fsS -X POST \
+                --user "$scmUser:$scmPass" \
+                --data-binary "@$(Pipeline.Workspace)/drop/s.zip" \
+                "https://waweuinnocvsretest-akfxbnhycfbrfwa3.scm.westeurope-01.azurewebsites.net/api/zipdeploy"
+            displayName: 'Deploy via Kudu ZipDeploy'
